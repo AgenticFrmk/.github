@@ -1,0 +1,68 @@
+name: API Breaking Change Check
+
+on:
+  workflow_call:
+    inputs:
+      spec-path:
+        description: Path to openapi.yaml relative to repo root
+        type: string
+        default: openapi.yaml
+      route-globs:
+        description: >
+          Pipe-separated glob patterns for route files that require a spec update when changed.
+          Example: "auth_service/main.py|auth_service/routers/"
+        type: string
+        default: 'main.py|routers/'
+
+jobs:
+  breaking-changes:
+    name: Detect breaking API changes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install oasdiff
+        run: |
+          curl -sSfL \
+            https://github.com/Tufin/oasdiff/releases/latest/download/oasdiff_linux_amd64.tar.gz \
+            | tar -xz oasdiff
+          sudo mv oasdiff /usr/local/bin/oasdiff
+          oasdiff version
+
+      - name: Check for breaking changes
+        run: |
+          BASE_SPEC=$(git show "origin/${{ github.base_ref }}:${{ inputs.spec-path }}" 2>/dev/null || true)
+          if [ -z "$BASE_SPEC" ]; then
+            echo "No ${{ inputs.spec-path }} on base branch — skipping (first PR)."
+            exit 0
+          fi
+          echo "$BASE_SPEC" > /tmp/openapi-base.yaml
+          echo "Comparing ${{ inputs.spec-path }} against ${{ github.base_ref }}..."
+          oasdiff breaking /tmp/openapi-base.yaml "${{ inputs.spec-path }}" --fail-on ERR
+
+      - name: Check spec is up to date
+        run: |
+          CHANGED=$(git diff --name-only "origin/${{ github.base_ref }}"...HEAD)
+
+          ROUTES_CHANGED=false
+          IFS='|' read -ra GLOBS <<< "${{ inputs.route-globs }}"
+          for GLOB in "${GLOBS[@]}"; do
+            GLOB=$(echo "$GLOB" | xargs)
+            if echo "$CHANGED" | grep -qE "$GLOB"; then
+              ROUTES_CHANGED=true
+              echo "Route file changed matching pattern: $GLOB"
+              break
+            fi
+          done
+
+          SPEC_CHANGED=$(echo "$CHANGED" | grep -c "^${{ inputs.spec-path }}$" || true)
+
+          if $ROUTES_CHANGED && [ "$SPEC_CHANGED" -eq 0 ]; then
+            echo "::error::Route files changed but ${{ inputs.spec-path }} was not updated."
+            echo "::error::Run 'python scripts/export_openapi.py' and commit the result."
+            exit 1
+          fi
+
+          echo "Spec check passed (routes_changed=$ROUTES_CHANGED, spec_updated=$SPEC_CHANGED)."
