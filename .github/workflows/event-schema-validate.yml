@@ -1,0 +1,39 @@
+name: Event Schema Validation
+
+on:
+  workflow_call:
+    inputs:
+      test-path:
+        description: pytest path for the event schema tests
+        type: string
+        default: tests/test_event_schema.py
+      python-version:
+        description: Python version to use
+        type: string
+        default: "3.13"
+
+jobs:
+  validate:
+    name: Validate event schemas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout platform schemas
+        uses: actions/checkout@v4
+        with:
+          repository: AgenticFrmk/platform
+          path: _platform
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]" --quiet
+
+      - name: Run event schema tests
+        env:
+          EVENT_SCHEMAS_PATH: ${{ github.workspace }}/_platform/event-schemas
+        run: pytest ${{ inputs.test-path }} -v
